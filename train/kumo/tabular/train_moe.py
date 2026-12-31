@@ -7,7 +7,7 @@ import argparse
 import json
 import math
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
@@ -469,6 +469,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         dist.init_process_group("nccl" if device.type == "cuda" else "gloo")
         initialized_dist = True
 
+    batches: Iterator[Any] | None = None
+    stop_event: Any = None
     try:
         if args.min_rows > args.max_rows:
             raise ValueError("--min-rows must not exceed --max-rows")
@@ -664,6 +666,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         max_columns_ladder = tuple(
             (limit, cap) for limit, cap in args.max_columns_ladder
         )
+        mp_ctx = (
+            torch.multiprocessing.get_context("spawn") if workers else None
+        )
+        stop_event = mp_ctx.Event() if mp_ctx is not None else None
         batches = iter(
             DataLoader(
                 PriorDataset(
@@ -682,12 +688,13 @@ def main(argv: Sequence[str] | None = None) -> None:
                     min_regression_train_std=args.min_regression_train_std,
                     robust_regression_probe=args.y_heavy_tail_prob > 0,
                     max_columns_ladder=max_columns_ladder,
+                    stop_event=stop_event,
                 ),
                 batch_size=None,
                 num_workers=workers,
                 prefetch_factor=args.prefetch if workers else None,
                 pin_memory=bool(workers and device.type == "cuda"),
-                multiprocessing_context="spawn" if workers else None,
+                multiprocessing_context=mp_ctx,
             )
         )
 
@@ -918,6 +925,12 @@ def main(argv: Sequence[str] | None = None) -> None:
                 if world_size > 1 and dist.is_initialized():
                     dist.barrier()
 
+        if stop_event is not None:
+            stop_event.set()
+            for _ in batches:
+                pass
+        batches = None
+
         if rank == 0:
             save_checkpoint(
                 path=args.output,
@@ -932,6 +945,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         if world_size > 1 and dist.is_initialized():
             dist.barrier()
     finally:
+        if stop_event is not None:
+            stop_event.set()
+        if batches is not None:
+            shutdown = getattr(batches, "_shutdown_workers", None)
+            if callable(shutdown):
+                shutdown()
+            batches = None
         if initialized_dist and dist.is_initialized():
             dist.destroy_process_group()
 

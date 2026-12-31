@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import functools
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -932,3 +935,62 @@ def test_main_end_to_end_regression_and_compile_auto_no_replay(
     reg_preds = moe_reg.predict(x_qry)
     assert reg_preds.numerical.shape == (2, 999)
     assert reg_preds.numerical.isfinite().all()
+
+
+def test_multiworker_clean_exit_without_abort(tmp_path: Path) -> None:
+    dense_ckpt = tmp_path / "dense_cls.pt"
+    _save_synthetic_small_dense_checkpoint(
+        dense_ckpt,
+        task=Task.classification,
+    )
+    repo_root = Path(__file__).resolve().parents[4]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(repo_root)
+    env["OMP_NUM_THREADS"] = "1"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "train.kumo.tabular.train_moe",
+            "--task",
+            "classification",
+            "--size",
+            "small",
+            "--init-checkpoint",
+            str(dense_ckpt),
+            "--checkpoint-dir",
+            str(tmp_path / "ckpts"),
+            "--output",
+            str(tmp_path / "out.pt"),
+            "--max-steps",
+            "2",
+            "--save-interval",
+            "10",
+            "--log-interval",
+            "1",
+            "--min-rows",
+            "64",
+            "--max-rows",
+            "64",
+            "--max-columns-ladder",
+            "[[null, 12]]",
+            "--global-batch-size",
+            "2",
+            "--group-size",
+            "2",
+            "--workers",
+            "2",
+            "--precision",
+            "fp32",
+        ],
+        cwd=str(repo_root),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "terminate called" not in result.stderr
+    assert "Exception ignored" not in result.stderr
+    assert "Aborted" not in result.stderr
+    assert (tmp_path / "out.pt").is_file()

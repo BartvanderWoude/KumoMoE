@@ -5,7 +5,7 @@ import random
 from bisect import bisect_left
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 import torch
@@ -68,6 +68,7 @@ class PriorDataset(IterableDataset[list[SamplingGroup]]):
     max_columns_ladder: tuple[tuple[int | None, int | None], ...] = (
         MAX_COLUMNS_LADDER
     )
+    stop_event: Any = None
 
     def __iter__(self) -> Iterator[list[SamplingGroup]]:
         worker = get_worker_info()
@@ -89,6 +90,8 @@ class PriorDataset(IterableDataset[list[SamplingGroup]]):
         ]
         column_buckets.append(columns.high)
         while True:
+            if self.stop_event is not None and self.stop_event.is_set():
+                return
             low, high = self.min_rows, self.max_rows
             if self.replay_small:
                 probability = rng.random()
@@ -110,6 +113,8 @@ class PriorDataset(IterableDataset[list[SamplingGroup]]):
             groups = []
             # Sample and pad each group; normalize on context rows only.
             for _ in range(self.batch_size // self.group_size):
+                if self.stop_event is not None and self.stop_event.is_set():
+                    return
                 fraction = torch.rand(
                     (), generator=generator, dtype=torch.float64
                 ).item()
