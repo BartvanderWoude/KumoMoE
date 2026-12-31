@@ -2,6 +2,8 @@
 
 [NVIDIA Kumo Tabular](https://arxiv.org/abs/2611.23001) is a pretrained tabular foundation model for classification and regression. Given labeled train set rows, it predicts test set labels in a single forward pass. It comes in three sizes (28M to 215M parameters) and was pretrained only on artificial tables sampled from structural causal models. Classification and regression are trained as separate models in three stages that increase the maximum dataset length from 1,024 to 60,000 rows. This repository contains the structural causal model generators ([`sdm.prior`](https://nvidia.github.io/structured-data-models/api/prior)) and the training recipe. Pretrained weights are released under the permissive OpenMDW-1.1 license on [Hugging Face](https://huggingface.co/nvidia/Kumo-Tabular).
 
+For sparse Mixture-of-Experts upcycling of Kumo Tabular S, see [`docs/MOE_DESIGN.md`](../../../docs/MOE_DESIGN.md) (status: not implemented, next: wave 1).
+
 ## Setup
 
 ```bash
