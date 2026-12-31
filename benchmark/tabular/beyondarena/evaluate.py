@@ -3,6 +3,7 @@
 
 r"""Evaluate SDM tabular model results on BeyondArena."""
 
+import argparse
 from pathlib import Path
 
 from tabarena.contexts import BeyondArenaContext
@@ -12,8 +13,29 @@ from tabarena.models import MethodMetadata
 from benchmark.tabular.model import MODEL_CONFIGS
 
 benchmark_dir = Path(__file__).parent.parent
-result_root = benchmark_dir / "beyondarena_out"
-output_root = benchmark_dir / "beyondarena_evals"
+default_eval_base = (
+    Path("/data/KumoMoE/evaluations")
+    if Path("/data/KumoMoE").is_dir()
+    else benchmark_dir
+)
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument(
+    "--result-root",
+    type=Path,
+    default=default_eval_base / "beyondarena_out",
+    help="Directory containing raw BeyondArena model outputs.",
+)
+parser.add_argument(
+    "--output-root",
+    type=Path,
+    default=default_eval_base / "beyondarena_evals",
+    help="Directory where aggregated BeyondArena tables are saved.",
+)
+args = parser.parse_args()
+
+result_root = args.result_root
+output_root = args.output_root
 
 runs = []
 for model_config in MODEL_CONFIGS.values():

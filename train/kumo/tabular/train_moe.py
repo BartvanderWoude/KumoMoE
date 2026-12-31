@@ -43,6 +43,7 @@ from sdm.models.kumo.tabular.moe import (
 )
 
 _DEFAULT_MOE_LAYERS_STR = ",".join(str(idx) for idx in DEFAULT_MOE_LAYERS)
+DEFAULT_STORAGE_ROOT = Path("/data/KumoMoE")
 
 
 def save_checkpoint(path: Path, state: dict[str, Any]) -> None:
@@ -325,13 +326,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--checkpoint-dir",
         type=Path,
-        default=Path("checkpoints/moe"),
+        default=DEFAULT_STORAGE_ROOT / "checkpoints" / "moe",
         help="Directory for periodic recovery checkpoints (retains 5 newest)",
     )
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("ckpt-kumo-small-moe.pt"),
+        default=DEFAULT_STORAGE_ROOT / "models" / "ckpt-kumo-small-moe.pt",
         help="Final standalone MoE checkpoint output path",
     )
     parser.add_argument(

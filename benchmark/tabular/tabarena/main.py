@@ -5,8 +5,10 @@ r"""Run an SDM tabular model on TabArena."""
 
 import argparse
 import gc
+import hashlib
 import os
 from pathlib import Path
+from typing import Any
 
 import torch
 from tabarena.benchmark.experiment import TabArenaV0pt1ExperimentBundle
@@ -63,6 +65,26 @@ parser.add_argument(
     action="store_true",
     help="Enable torch.compile. A warm-up step compiles the graphs first.",
 )
+parser.add_argument(
+    "--moe-cls-checkpoint",
+    type=Path,
+    help="MoE classification checkpoint for 'kumo-tabular-small-moe'.",
+)
+parser.add_argument(
+    "--moe-reg-checkpoint",
+    type=Path,
+    help="MoE regression checkpoint for 'kumo-tabular-small-moe'.",
+)
+parser.add_argument(
+    "--result-root",
+    type=Path,
+    default=(
+        Path("/data/KumoMoE/evaluations/tabarena_out")
+        if Path("/data/KumoMoE").is_dir()
+        else Path(__file__).parent.parent / "tabarena_out"
+    ),
+    help="Root directory for raw TabArena predictions and artifacts.",
+)
 add_finetune_args(parser)
 args = parser.parse_args()
 
@@ -73,8 +95,7 @@ backend_suffix = (
     "" if args.attention_backend == "torch" else f"-{args.attention_backend}"
 )
 result_dir = (
-    Path(__file__).parent.parent
-    / "tabarena_out"
+    args.result_root
     / (
         model_config.name
         + backend_suffix
@@ -83,12 +104,39 @@ result_dir = (
     / "outer_model"
 )
 
-config = {
+
+def _variant_value(key: str, value: Any) -> str:
+    if key in {"moe_cls_checkpoint", "moe_reg_checkpoint"} and isinstance(
+        value, str
+    ):
+        path = Path(value)
+        digest = hashlib.sha256(
+            str(path.resolve()).encode("utf-8")
+        ).hexdigest()[:8]
+        return f"{path.stem}-{digest}"
+    return str(value)
+
+
+config: dict[str, Any] = {
     "max_context_size": args.max_context_size,
     "max_columns": args.max_columns,
 }
 if args.batch_size is not None:
     config["ag.max_batch_size"] = args.batch_size
+if (
+    args.moe_cls_checkpoint is not None or args.moe_reg_checkpoint is not None
+) and args.model != "kumo-tabular-small-moe":
+    raise ValueError(
+        "--moe-cls-checkpoint and --moe-reg-checkpoint are only supported "
+        f"with --model 'kumo-tabular-small-moe' (got {args.model!r})."
+    )
+moe_overrides: dict[str, str] = {}
+if args.moe_cls_checkpoint is not None:
+    moe_overrides["moe_cls_checkpoint"] = str(args.moe_cls_checkpoint)
+if args.moe_reg_checkpoint is not None:
+    moe_overrides["moe_reg_checkpoint"] = str(args.moe_reg_checkpoint)
+config.update(moe_overrides)
+
 finetune_overrides = finetune_config_overrides(args)
 is_finetuning = args.model.endswith("-ft")
 if finetune_overrides and not is_finetuning:
@@ -107,11 +155,12 @@ if args.compile and is_finetuning:
     raise ValueError("--compile is only supported for inference for now.")
 config.update(finetune_overrides)
 
-if finetune_overrides:
+if finetune_overrides or moe_overrides:
     # tabarena's cache key is positional, not content-based; key by
-    # hyperparameters so different LRs don't silently collide.
+    # hyperparameters so different LRs or checkpoints don't silently collide.
     variant = "_".join(
-        f"{key}={value}" for key, value in sorted(config.items())
+        f"{key}={_variant_value(key, value)}"
+        for key, value in sorted(config.items())
     )
     result_dir = result_dir / variant
 result_dir.mkdir(parents=True, exist_ok=True)

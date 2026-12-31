@@ -161,8 +161,8 @@ def test_build_parser_defaults_and_flags() -> None:
     assert args.size == "small"
     assert args.init_checkpoint is None
     assert args.resume is None
-    assert args.checkpoint_dir == Path("checkpoints/moe")
-    assert args.output == Path("ckpt-kumo-small-moe.pt")
+    assert args.checkpoint_dir == Path("/data/KumoMoE/checkpoints/moe")
+    assert args.output == Path("/data/KumoMoE/models/ckpt-kumo-small-moe.pt")
     assert args.moe_layers == "8,9,10,11"
     assert parse_moe_layers(args.moe_layers) == DEFAULT_MOE_LAYERS
     assert args.num_routed_experts == 8

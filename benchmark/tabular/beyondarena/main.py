@@ -74,6 +74,16 @@ parser.add_argument(
     type=Path,
     help="MoE regression checkpoint for 'kumo-tabular-small-moe'.",
 )
+parser.add_argument(
+    "--result-root",
+    type=Path,
+    default=(
+        Path("/data/KumoMoE/evaluations/beyondarena_out")
+        if Path("/data/KumoMoE").is_dir()
+        else Path(__file__).parent.parent / "beyondarena_out"
+    ),
+    help="Root directory for raw BeyondArena predictions and artifacts.",
+)
 add_finetune_args(parser)
 args = parser.parse_args()
 
@@ -82,8 +92,7 @@ backend_suffix = (
     "" if args.attention_backend == "torch" else f"-{args.attention_backend}"
 )
 result_dir = (
-    Path(__file__).parent.parent
-    / "beyondarena_out"
+    args.result_root
     / (
         model_config.name
         + backend_suffix

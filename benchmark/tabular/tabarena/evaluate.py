@@ -3,6 +3,7 @@
 
 r"""Evaluate SDM tabular model results on TabArena."""
 
+import argparse
 from pathlib import Path
 
 from tabarena.contexts import TabArenaContext
@@ -12,8 +13,29 @@ from tabarena.models import MethodMetadata
 from benchmark.tabular.model import MODEL_CONFIGS
 
 benchmark_dir = Path(__file__).parent.parent
-result_root = benchmark_dir / "tabarena_out"
-output_root = benchmark_dir / "evals"
+default_eval_base = (
+    Path("/data/KumoMoE/evaluations")
+    if Path("/data/KumoMoE").is_dir()
+    else benchmark_dir
+)
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument(
+    "--result-root",
+    type=Path,
+    default=default_eval_base / "tabarena_out",
+    help="Directory containing raw TabArena model outputs.",
+)
+parser.add_argument(
+    "--output-root",
+    type=Path,
+    default=default_eval_base / "tabarena_evals",
+    help="Directory where aggregated TabArena tables are saved.",
+)
+args = parser.parse_args()
+
+result_root = args.result_root
+output_root = args.output_root
 
 runs = []
 for model_config in MODEL_CONFIGS.values():
