@@ -9,6 +9,12 @@ from sdm.nn.mlp import ResidualMLP
 from sdm.nn.glu import SwiGLU
 from sdm.nn.softplus import SoftplusScale
 from sdm.nn.rms_norm import RMSNorm
+from sdm.nn.moe import (
+    RouterMetrics,
+    DeepSeekRouter,
+    MoEMLP,
+    upcycle_mlp_to_moe,
+)
 from sdm.nn.revin import RevIN
 from sdm.nn.scaling import (
     QueryScaling,
@@ -29,6 +35,10 @@ __all__ = [
     "SwiGLU",
     "SoftplusScale",
     "RMSNorm",
+    "RouterMetrics",
+    "DeepSeekRouter",
+    "MoEMLP",
+    "upcycle_mlp_to_moe",
     "RevIN",
     "QueryScaling",
     "QASSMax",

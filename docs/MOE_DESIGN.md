@@ -1,6 +1,6 @@
 # Kumo Tabular S sparse MoE upcycling design
 
-**Status:** design agreed 2026-12-31, not implemented yet. This document is the brief for the implementation session.
+**Status:** wave 1 of 4 done, next: wave 2. This document is the brief for the implementation session.
 
 ## Purpose
 
@@ -515,11 +515,11 @@ Phases form a dependency graph and are grouped into waves. Every phase in a wave
 | 6     | BeyondArena and TabArena benchmark adapter       | 2          | 3    | `benchmark/tabular/model.py`, `benchmark/tabular/beyondarena/main.py`                                                                                                                 |
 | 7     | End-to-end integration tests and training docs   | 4, 5, 6    | 4    | `test/models/kumo/tabular/test_moe_integration.py`, `train/kumo/tabular/README.md`                                                                                                    |
 
-### Wave 1: MoE neural building blocks [ ]
+### Wave 1: MoE neural building blocks [x]
 
 Phases: 1. Parallel: single phase. Integration check after the wave: `.venv/bin/python -m pytest test/nn/test_moe.py`.
 
-#### Phase 1: MoE MLP and DeepSeek router in `sdm.nn` [ ]
+#### Phase 1: MoE MLP and DeepSeek router in `sdm.nn` [x]
 
 - **Goal:** Provide `RouterMetrics`, `DeepSeekRouter`, `MoEMLP`, and `upcycle_mlp_to_moe` in `sdm.nn` with grouped-GEMM / zero-sync two-GEMM execution, step-0 preservation, RMS symmetry-breaking noise, and sign-step bias updates.
 - **Depends on:** none.
