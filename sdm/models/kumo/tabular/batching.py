@@ -122,11 +122,15 @@ def _row_bytes(
     # The default recipe adds count columns and keeps at most 500 features.
     columns = min(2 * num_columns, 500)
     element_size = dtype.itemsize
-    workspace = tasks * (
-        element_size * 4 * (columns + row.readout_token.size(0)) * row.channels
-        + layer.peak_bytes_per_example(
+    layer_peak = max(
+        cast(KumoTabularTransformerBlock, lyr).peak_bytes_per_example(
             element_size=element_size, query_length=1
         )
+        for lyr in icl.layers
+    )
+    workspace = tasks * (
+        element_size * 4 * (columns + row.readout_token.size(0)) * row.channels
+        + layer_peak
     )
     # Fit projects all heads before retaining the smaller query KV heads.
     cache = tasks * element_size * 2 * layer.attn.q_dim * len(icl.layers)

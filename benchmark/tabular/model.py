@@ -8,6 +8,8 @@ import argparse
 import copy
 import functools
 import math
+import os
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any, ClassVar, Literal, cast
 
@@ -43,6 +45,7 @@ from benchmark.tabular.fp8 import (
     set_attention_backend,
     use_8bit_attention,
 )
+from sdm.models.kumo.tabular.moe import KumoTabularMoE, _KumoTabularMoE
 
 Task = Literal["classification", "regression"]
 KumoTabularSize = Literal["small", "medium", "large"]
@@ -97,6 +100,12 @@ class SDMModel(AbstractTorchModel, abc.ABC):
         compile: bool = False,
     ) -> sdm.models.ICLModel:
         pass
+
+    def _init_fit_model(self) -> sdm.models.ICLModel:
+        return self._create_model(task=self._task, device=self._device)
+
+    def _get_compiled_model(self) -> sdm.models.ICLModel:
+        return _compiled_model(type(self), self._task, self._device)
 
     @classmethod
     def warmup(
@@ -158,7 +167,7 @@ class SDMModel(AbstractTorchModel, abc.ABC):
         self._device = torch.device(
             self._resolve_fit_device(num_gpus=num_gpus)
         )
-        self.model = self._create_model(task=self._task, device=self._device)
+        self.model = self._init_fit_model()
         self._backend = "torch"
         backend = params["attention_backend"]
         if backend != "torch":
@@ -297,11 +306,7 @@ class SDMModel(AbstractTorchModel, abc.ABC):
             )
         params = self._get_model_params()
         compile = self._kv_cache and params["compile"]
-        model = (
-            _compiled_model(type(self), self._task, self._device)
-            if compile
-            else self.model
-        )
+        model = self._get_compiled_model() if compile else self.model
         # The network is shared, so another fit may have switched it.
         if params["attention_backend"] != "torch":
             set_attention_backend(model, self._backend)
@@ -414,7 +419,7 @@ _WARMUP_FITS_8BIT: tuple[tuple[str, dict[str, Any], int], ...] = (
     (BINARY, {}, MIN_CONTEXT_ROWS),
     (REGRESSION, {}, MIN_CONTEXT_ROWS),
 )
-_warmed_up: set[type[SDMModel]] = set()
+_warmed_up: set[Any] = set()
 
 
 def _warmup_compile(
@@ -424,9 +429,46 @@ def _warmup_compile(
     num_gpus: float | None,
 ) -> None:
     """Compiles what ``model_cls`` predicts with, on synthetic data only."""
-    if model_cls in _warmed_up:
+    is_moe = issubclass(model_cls, SDMKumoTabularSmallMoEModel)
+    if not is_moe and model_cls in _warmed_up:
         return
     hyperparameters = strip_ag_args(hyperparameters)
+    fits = _WARMUP_FITS
+    if hyperparameters.get("attention_backend", "torch") != "torch":
+        fits += _WARMUP_FITS_8BIT
+
+    if is_moe:
+        allow_untrained = bool(
+            hyperparameters.get("allow_untrained_upcycle", False)
+        )
+        configured_tasks = {
+            task
+            for task in ("classification", "regression")
+            if allow_untrained
+            or _resolve_kumo_moe_checkpoint(task, hyperparameters) is not None
+        }
+        if configured_tasks:
+            pending_fits: list[tuple[str, dict[str, Any], int]] = []
+            for problem_type, params, n_rows in fits:
+                fit_task: Task = (
+                    "regression"
+                    if problem_type == REGRESSION
+                    else "classification"
+                )
+                if fit_task not in configured_tasks:
+                    continue
+                warmup_key = (
+                    model_cls,
+                    fit_task,
+                    _resolve_kumo_moe_checkpoint(fit_task, hyperparameters),
+                    allow_untrained,
+                )
+                if warmup_key not in _warmed_up:
+                    pending_fits.append((problem_type, params, n_rows))
+            if not pending_fits:
+                return
+            fits = tuple(pending_fits)
+
     if num_gpus is None:
         num_gpus = int(torch.cuda.is_available())
     use_64bit_indices()
@@ -435,9 +477,6 @@ def _warmup_compile(
         torch.compiler.set_stance("default"),
         torch._dynamo.config.patch(fail_on_recompile_limit_hit=True),
     ):
-        fits = _WARMUP_FITS
-        if hyperparameters.get("attention_backend", "torch") != "torch":
-            fits += _WARMUP_FITS_8BIT
         for problem_type, params, n_rows in fits:
             # Compiled kernels are tuned for the rows that they compile with.
             X, y, X_query = make_synthetic_frames(
@@ -453,7 +492,28 @@ def _warmup_compile(
             )
             model.fit(X=X, y=y, num_cpus=num_cpus or 1, num_gpus=num_gpus)
             model.predict_proba(X_query)
-    _warmed_up.add(model_cls)
+            if is_moe:
+                fit_task = (
+                    "regression"
+                    if problem_type == REGRESSION
+                    else "classification"
+                )
+                _warmed_up.add(
+                    (
+                        model_cls,
+                        fit_task,
+                        _resolve_kumo_moe_checkpoint(
+                            fit_task, hyperparameters
+                        ),
+                        bool(
+                            hyperparameters.get(
+                                "allow_untrained_upcycle", False
+                            )
+                        ),
+                    )
+                )
+    if not is_moe:
+        _warmed_up.add(model_cls)
 
 
 class SDMTabICLv2Model(SDMModel):
@@ -554,17 +614,96 @@ class SDMKumoTabularModel(SDMModel):
         )
         return {**self.__dict__, "model": model}
 
+    def _reload_network(self, task: str) -> torch.nn.Module:
+        return _load_kumo_network(
+            task=task,
+            size=self.size,
+            device=self._device,
+        )
+
     def __setstate__(self, state: dict[str, Any]) -> None:
         super().__setstate__(state)
         if self.model is None or owns_network(self):
             return
         served = cast(sdm.models.KumoTabular, self.model)
         for task in served.models:
-            served.models[task] = _load_kumo_network(
-                task=task,
-                size=self.size,
-                device=self._device,
+            served.models[task] = self._reload_network(task)
+
+
+_MOE_CHECKPOINT_PARAM_KEYS: dict[str, str] = {
+    "classification": "moe_cls_checkpoint",
+    "regression": "moe_reg_checkpoint",
+}
+_MOE_CHECKPOINT_ENV_KEYS: dict[str, str] = {
+    "classification": "SDM_KUMO_MOE_CLS_CKPT",
+    "regression": "SDM_KUMO_MOE_REG_CKPT",
+}
+_UNSET: Any = object()
+
+
+def _resolve_kumo_moe_checkpoint(
+    task: str,
+    params: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Resolve the task MoE checkpoint path from hyperparameters or env."""
+    if task not in _MOE_CHECKPOINT_PARAM_KEYS:
+        raise ValueError(
+            f"Unsupported task {task!r}; expected 'classification' or "
+            "'regression'."
+        )
+    if params is not None:
+        value = params.get(_MOE_CHECKPOINT_PARAM_KEYS[task])
+        if value is not None and str(value) != "":
+            return str(value)
+    env_value = os.environ.get(_MOE_CHECKPOINT_ENV_KEYS[task])
+    if env_value:
+        return env_value
+    return None
+
+
+def _load_kumo_moe_network(
+    *,
+    task: str,
+    checkpoint_path: str | None = None,
+    size: KumoTabularSize = "small",
+    allow_untrained_upcycle: bool = False,
+    device: torch.device,
+) -> torch.nn.Module:
+    """Load the per-task ``_KumoTabularMoE`` module for benchmarks."""
+    if task not in _MOE_CHECKPOINT_PARAM_KEYS:
+        raise ValueError(
+            f"Unsupported task {task!r}; expected 'classification' or "
+            "'regression'."
+        )
+    if checkpoint_path is not None:
+        moe = KumoTabularMoE.from_checkpoint(checkpoint_path, device=device)
+        if task not in moe.models:
+            raise ValueError(
+                f"MoE checkpoint {checkpoint_path!r} does not contain task "
+                f"{task!r} (found {tuple(moe.models)!r})."
             )
+        return moe.models[task]
+    if allow_untrained_upcycle:
+        return KumoTabularMoE.from_pretrained_upcycle(
+            task=task,
+            size=size,
+            noise_std=0.0,
+            device=device,
+        ).models[task]
+
+    param_key = _MOE_CHECKPOINT_PARAM_KEYS[task]
+    cli_flag = (
+        "--moe-reg-checkpoint"
+        if task == "regression"
+        else "--moe-cls-checkpoint"
+    )
+    env_key = _MOE_CHECKPOINT_ENV_KEYS[task]
+    raise ValueError(
+        f"No MoE checkpoint configured for task {task!r}. Supply "
+        f"hyperparameter {param_key!r}, CLI flag {cli_flag}, or environment "
+        f"variable {env_key} (or set 'allow_untrained_upcycle=True' to "
+        "evaluate zero-noise pretrained upcycling)."
+    )
 
 
 class SDMKumoTabularSmallModel(SDMKumoTabularModel):
@@ -572,6 +711,128 @@ class SDMKumoTabularSmallModel(SDMKumoTabularModel):
     ag_name = "SDMKumoTabularSmall"
     size = "small"
     default_num_estimators = 8
+
+
+@functools.cache
+def _compiled_moe_model(
+    model_cls: type["SDMKumoTabularSmallMoEModel"],
+    task: Task,
+    device: torch.device,
+    checkpoint_path: str | None,
+    allow_untrained_upcycle: bool,
+) -> KumoTabularMoE:
+    return model_cls._create_model(
+        task=task,
+        device=device,
+        compile=True,
+        checkpoint_path=checkpoint_path,
+        allow_untrained_upcycle=allow_untrained_upcycle,
+    )
+
+
+class SDMKumoTabularSmallMoEModel(SDMKumoTabularSmallModel):
+    ag_key = "SDM-KUMO-TABULAR-SMALL-MOE"
+    ag_name = "SDMKumoTabularSmallMoE"
+    size: ClassVar[KumoTabularSize] = "small"
+    shared_weights: ClassVar[SharedWeights] = SharedWeights(
+        loader="benchmark.tabular.model:_load_kumo_moe_network",
+        key=("task", "checkpoint_path"),
+    )
+
+    _moe_checkpoint_path: str | None
+    _allow_untrained_upcycle: bool
+
+    def _set_default_params(self) -> None:
+        super()._set_default_params()
+        self._set_default_param_value("moe_cls_checkpoint", None)
+        self._set_default_param_value("moe_reg_checkpoint", None)
+        self._set_default_param_value("allow_untrained_upcycle", False)
+
+    @classmethod
+    def _create_model(
+        cls,
+        task: Task,
+        device: torch.device,
+        compile: bool = False,
+        *,
+        checkpoint_path: str | None = _UNSET,
+        allow_untrained_upcycle: bool = False,
+    ) -> KumoTabularMoE:
+        resolved_checkpoint = (
+            _resolve_kumo_moe_checkpoint(task)
+            if checkpoint_path is _UNSET
+            else checkpoint_path
+        )
+        model = KumoTabularMoE(
+            task=task,
+            size=cls.size,
+            pretrained=False,
+            device="meta",
+        )
+        network = _load_kumo_moe_network(
+            task=task,
+            checkpoint_path=resolved_checkpoint,
+            size=cls.size,
+            allow_untrained_upcycle=allow_untrained_upcycle,
+            device=device,
+        )
+        if isinstance(network, _KumoTabularMoE):
+            model.moe_layers = network.moe_layers
+            model.num_routed_experts = network.num_routed_experts
+            model.top_k = network.top_k
+        model.models[task] = network
+        if compile:
+            model.compile()
+        return model
+
+    def _init_fit_model(self) -> KumoTabularMoE:
+        params = self._get_model_params()
+        self._moe_checkpoint_path = _resolve_kumo_moe_checkpoint(
+            self._task,
+            params,
+        )
+        self._allow_untrained_upcycle = bool(params["allow_untrained_upcycle"])
+        return self._create_model(
+            task=self._task,
+            device=self._device,
+            checkpoint_path=self._moe_checkpoint_path,
+            allow_untrained_upcycle=self._allow_untrained_upcycle,
+        )
+
+    def _get_compiled_model(self) -> KumoTabularMoE:
+        return _compiled_moe_model(
+            type(self),
+            self._task,
+            self._device,
+            self._moe_checkpoint_path,
+            self._allow_untrained_upcycle,
+        )
+
+    def _reload_network(self, task: str) -> torch.nn.Module:
+        if hasattr(self, "_moe_checkpoint_path"):
+            checkpoint_path = self._moe_checkpoint_path
+        else:
+            checkpoint_path = _resolve_kumo_moe_checkpoint(
+                task,
+                self._get_model_params(),
+            )
+        allow_untrained = getattr(
+            self,
+            "_allow_untrained_upcycle",
+            bool(
+                self._get_model_params().get(
+                    "allow_untrained_upcycle",
+                    False,
+                )
+            ),
+        )
+        return _load_kumo_moe_network(
+            task=task,
+            checkpoint_path=checkpoint_path,
+            size=self.size,
+            allow_untrained_upcycle=allow_untrained,
+            device=self._device,
+        )
 
 
 class SDMKumoTabularMediumModel(SDMKumoTabularModel):
@@ -670,6 +931,10 @@ MODEL_CONFIGS = {
     "kumo-tabular-small": ModelConfig(
         name="KumoTabular-Small",
         model_cls=SDMKumoTabularSmallModel,
+    ),
+    "kumo-tabular-small-moe": ModelConfig(
+        name="KumoTabular-Small-MoE",
+        model_cls=SDMKumoTabularSmallMoEModel,
     ),
     "kumo-tabular-medium": ModelConfig(
         name="KumoTabular-Medium",
