@@ -1,6 +1,6 @@
 # Kumo Tabular S sparse MoE upcycling design
 
-**Status:** waves 1–3 of 4 done, next: wave 4. This document is the brief for the implementation session.
+**Status:** all waves implemented. This document is the brief for the implementation session.
 
 ## Purpose
 
@@ -79,13 +79,17 @@ Recovery checkpoints in `--checkpoint-dir` (`step-000000001000.pt`) store `{"mod
 class RouterMetrics(NamedTuple):
     """Per-layer routing diagnostics computed without hot-path host syncs."""
 
-    load_fractions: Tensor  # [E], float32 share of routed assignments per expert
+    load_fractions: (
+        Tensor  # [E], float32 share of routed assignments per expert
+    )
     normalized_entropy: float  # H(load_fractions) / ln(E) in [0, 1]
     max_over_mean_load: float  # max_i(c_i) / mean(c), 1.0 is uniform
     active_experts: int  # count of experts with c_i > 0
     bias_min: float  # min(expert_bias)
     bias_max: float  # max(expert_bias)
-    routed_to_shared_rms: float  # rms(routed_out) / max(rms(shared_out), 1e-12)
+    routed_to_shared_rms: (
+        float  # rms(routed_out) / max(rms(shared_out), 1e-12)
+    )
 
 
 class DeepSeekRouter(torch.nn.Module):
@@ -117,7 +121,8 @@ class DeepSeekRouter(torch.nn.Module):
         self,
         rate: float,
         *,
-        counts: Tensor | None = None,  # [E], optional pre-reduced global counts
+        counts: Tensor
+        | None = None,  # [E], optional pre-reduced global counts
     ) -> Tensor:  # [E], counts used for the update
         ...
 
@@ -145,7 +150,9 @@ class MoEMLP(torch.nn.Module):
     ) -> Tensor:  # [..., D]
         ...
 
-    def last_metrics(self, *, counts: Tensor | None = None) -> RouterMetrics: ...
+    def last_metrics(
+        self, *, counts: Tensor | None = None
+    ) -> RouterMetrics: ...
 
 
 def upcycle_mlp_to_moe(
@@ -385,7 +392,9 @@ For input tensor `x` of shape `[..., D]`:
      ```python
      valid = token_mask.reshape(-1, 1)  # [N, 1] bool
      bins = torch.where(valid, top_indices.reshape(-1, k), num_experts)
-     counts = torch.bincount(bins.reshape(-1), minlength=num_experts + 1)[:num_experts]
+     counts = torch.bincount(bins.reshape(-1), minlength=num_experts + 1)[
+         :num_experts
+     ]
      self._step_load.add_(counts)
      ```
      This counts only valid supervised tokens while performing **zero** host-device synchronizations and remaining `torch.compile(fullgraph=True)` compatible.
@@ -558,7 +567,7 @@ Phases: 2, 3. Parallel: yes. Integration check after the wave: `.venv/bin/python
 - **Done when:** `.venv/bin/python -m pytest test/models/kumo/tabular/test_moe_optim.py` passes and existing `configure_optimizers` behavior remains intact.
 - **Out of scope:** `sdm/models/` files and `train_moe.py`.
 
-### Wave 3: Exports, training pipeline, and benchmark adapter [x]
+### Wave 3: Exports, training pipeline, and benchmark adapter [x] (ebeb7b2)
 
 Phases: 4, 5, 6. Parallel: yes. Integration check after the wave: `.venv/bin/python -m pytest test/nn/test_moe.py test/models/kumo/tabular/test_moe.py test/models/kumo/tabular/test_moe_optim.py test/models/kumo/tabular/test_moe_exports.py test/models/kumo/tabular/test_train_moe.py`.
 
@@ -595,11 +604,11 @@ Phases: 4, 5, 6. Parallel: yes. Integration check after the wave: `.venv/bin/pyt
 - **Done when:** `ruff check benchmark/tabular/model.py benchmark/tabular/beyondarena/main.py` and `ty` checks pass cleanly.
 - **Out of scope:** Core `sdm` package files and `train/kumo/tabular/` files.
 
-### Wave 4: End-to-end integration and documentation [ ]
+### Wave 4: End-to-end integration and documentation [x]
 
 Phases: 7. Parallel: single phase. Integration check after the wave: `.venv/bin/python -m pytest test/nn/test_moe.py test/models/kumo/tabular/`.
 
-#### Phase 7: End-to-end integration tests and training docs [ ]
+#### Phase 7: End-to-end integration tests and training docs [x]
 
 - **Goal:** Verify the complete dense-to-upcycled-to-trained-to-`fit`/`predict` lifecycle across both tasks and document runnable MoE upcycling and benchmarking commands in `train/kumo/tabular/README.md`.
 - **Depends on:** 4, 5, 6.

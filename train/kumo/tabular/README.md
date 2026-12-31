@@ -2,7 +2,7 @@
 
 [NVIDIA Kumo Tabular](https://arxiv.org/abs/2611.23001) is a pretrained tabular foundation model for classification and regression. Given labeled train set rows, it predicts test set labels in a single forward pass. It comes in three sizes (28M to 215M parameters) and was pretrained only on artificial tables sampled from structural causal models. Classification and regression are trained as separate models in three stages that increase the maximum dataset length from 1,024 to 60,000 rows. This repository contains the structural causal model generators ([`sdm.prior`](https://nvidia.github.io/structured-data-models/api/prior)) and the training recipe. Pretrained weights are released under the permissive OpenMDW-1.1 license on [Hugging Face](https://huggingface.co/nvidia/Kumo-Tabular).
 
-For sparse Mixture-of-Experts upcycling of Kumo Tabular S, see [`docs/MOE_DESIGN.md`](../../../docs/MOE_DESIGN.md) (status: not implemented, next: wave 1).
+For sparse Mixture-of-Experts upcycling of Kumo Tabular S, see [`docs/MOE_DESIGN.md`](../../../docs/MOE_DESIGN.md) (status: implemented).
 
 ## Setup
 
@@ -82,6 +82,47 @@ python -m train.kumo.tabular.train --task regression --size large --output ckpt-
 python -m train.kumo.tabular.train --task regression --size large --init-checkpoint ckpt-kumo-large-regression-stage1.pt --output ckpt-kumo-large-regression-stage2.pt --max-steps 60000 --lr 4e-5 --min-rows 400 --max-rows 10240 --min-train-size 0.79 --max-train-size 0.81 --global-batch-size 128 --group-size 1 --mem-preserve-threshold 2048 --warmup-proportion 0.01 --lr-end-factor 0.001 --grad-clip 10 --seed 42 --precision bf16 --workers -1 --y-heavy-tail-prob 0 --checkpoint-dir checkpoints/large-regression-stage2 --min-regression-train-std 0.1
 
 python -m train.kumo.tabular.train --task regression --size large --init-checkpoint ckpt-kumo-large-regression-stage2.pt --output ckpt-kumo-large-regression-stage3.pt --max-steps 18000 --lr 1e-5 --min-rows 400 --max-rows 60000 --min-train-size 0.79 --max-train-size 0.81 --global-batch-size 128 --group-size 1 --mem-preserve-threshold 512 --warmup-proportion 0.01 --lr-end-factor 0.01 --grad-clip 1 --seed 42 --replay-small --precision bf16 --workers -1 --y-heavy-tail-prob 0.2 --checkpoint-dir checkpoints/large-regression-stage3 --max-columns-ladder '[[16000,100],[20000,100],[25000,100],[32000,78],[36000,69],[40000,61],[45000,55],[50000,48],[55000,44],[60000,40],[null,40]]' --min-regression-train-std 0.1
+```
+
+## Sparse MoE upcycling (Small)
+
+`train.kumo.tabular.train_moe` upcycles the late `ICLBlock` feedforward layers (`--moe-layers 8,9,10,11` by default) of pretrained Kumo Tabular S into 1 shared expert + 8 routed experts (`--top-k 2`) with relative RMS symmetry-breaking noise (`--noise-std 0.01`) and an auxiliary-loss-free DeepSeek sigmoid router (`--bias-update-rate 1e-3`, frozen to `0.0` after `--bias-freeze-proportion 0.8`). By default `--train-scope moe_only` freezes the dense trunk under `torch.no_grad()`, optimizes 2D/3D expert matrices with `BatchedMuon` (`--lr 4e-5`), optimizes router projections with `AdamW` at `5x` learning rate (`--router-lr-mult 5.0`), and selects `--precision auto` (`bf16` on CUDA sm80+, `fp16` with `GradScaler` on pre-sm80 CUDA GPUs, `fp32` on CPU).
+
+### Variable-length Stage-3 prior upcycling (400–10,240 rows, default)
+
+```bash
+python -m train.kumo.tabular.train_moe --task classification --size small --output ckpt-kumo-small-classification-moe.pt --checkpoint-dir checkpoints/small-classification-moe --workers -1
+
+python -m train.kumo.tabular.train_moe --task regression --size small --output ckpt-kumo-small-regression-moe.pt --checkpoint-dir checkpoints/small-regression-moe --workers -1
+```
+
+### Fixed-1024 compiled upcycling preset (`--compile`)
+
+```bash
+python -m train.kumo.tabular.train_moe --task classification --size small --min-rows 1024 --max-rows 1024 --mem-preserve-threshold 0 --compile --output ckpt-kumo-small-classification-moe-1024.pt --checkpoint-dir checkpoints/small-classification-moe-1024 --workers -1
+
+python -m train.kumo.tabular.train_moe --task regression --size small --min-rows 1024 --max-rows 1024 --mem-preserve-threshold 0 --compile --output ckpt-kumo-small-regression-moe-1024.pt --checkpoint-dir checkpoints/small-regression-moe-1024 --workers -1
+```
+
+### Inference and BeyondArena evaluation
+
+Load trained standalone MoE checkpoints in Python with `sdm.models.KumoTabularMoE.from_checkpoint`:
+
+```python
+import sdm
+
+model = sdm.models.KumoTabularMoE.from_checkpoint(
+    {
+        "classification": "ckpt-kumo-small-classification-moe.pt",
+        "regression": "ckpt-kumo-small-regression-moe.pt",
+    }
+)
+```
+
+Evaluate on BeyondArena using `--model kumo-tabular-small-moe`:
+
+```bash
+python -m benchmark.tabular.beyondarena.main --model kumo-tabular-small-moe --moe-cls-checkpoint ckpt-kumo-small-classification-moe.pt --moe-reg-checkpoint ckpt-kumo-small-regression-moe.pt
 ```
 
 ## Flash attention
